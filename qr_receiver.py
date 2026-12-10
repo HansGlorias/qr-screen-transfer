@@ -50,6 +50,28 @@ def set_dpi_aware():
             pass
 
 
+def exclude_from_capture(widget):
+    """Убрать окно из снимков экрана (Windows 10 2004+): на мониторе оно видно, а в снимке вместо него — то, что под ним.
+    Так окно приёмника может лежать поверх видео и не закрывать коды. True — получилось."""
+    if sys.platform != 'win32':
+        return False
+    try:
+        u = ctypes.windll.user32
+        hwnd = u.GetAncestor(widget.winfo_id(), 2)   # GA_ROOT — окно верхнего уровня
+        return bool(u.SetWindowDisplayAffinity(hwnd, 0x11))   # WDA_EXCLUDEFROMCAPTURE
+    except Exception:
+        return False
+
+
+def window_rect(widget):
+    """Прямоугольник окна верхнего уровня в физических пикселях: (left, top, right, bottom)."""
+    import ctypes.wintypes as wt
+    r = wt.RECT()
+    hwnd = ctypes.windll.user32.GetAncestor(widget.winfo_id(), 2)
+    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
 def new_mss():
     import mss
     return getattr(mss, 'MSS', None)() if hasattr(mss, 'MSS') else mss.mss()
@@ -856,7 +878,26 @@ def run_gui(args):
         update_view(now)
         root.after(100, poll)
 
+    def check_overlap(now):
+        """Если скрыть окно от снимков не удалось — предупредить, что оно закрывает область с кодами."""
+        if 'hidden' not in state or state['hidden'] or now < state.get('ov_at', 0):
+            return
+        state['ov_at'] = now + 1.0
+        try:
+            l, t, r, b = window_rect(root)
+        except Exception:
+            return
+        x, y, w, h = region[:]
+        over = max(0, min(r, x + w) - max(l, x)) * max(0, min(b, y + h) - max(t, y))
+        msg = ('Окно приёмника закрывает часть области с кодами: отодвиньте его или выберите область без него.'
+               if over > 0.02 * w * h else '')
+        if msg != state.get('ov_msg', ''):
+            state['ov_msg'] = msg
+            if msg:
+                v_msg.set(msg)
+
     def update_view(now):
+        check_overlap(now)
         cps = len(caps) / 3
         codes_ps = sum(n for _, n in caps) / 3
         v_cap.set(f'снимков/с {cps:5.1f}   кодов/с {codes_ps:6.1f}   снимок+распознавание {sum(dec_ms) / max(1, len(dec_ms)):5.0f} мс'
@@ -877,9 +918,20 @@ def run_gui(args):
                     txt = (f'прочитано по позициям: в среднем {sum(ps) / len(ps) * 100:.0f}%, хуже всех  ' +
                            '  '.join(f'№{i + 1}: {ps[i] * 100:.0f}%' for i in worst) +
                            '   (нумерация слева направо, сверху вниз)')
-                v_slots.set(txt)
+                avg = sum(ps) / len(ps)
+                enough = c.max_seq >= 4
+                dead = [i + 1 for i, p in enumerate(ps) if p == 0]
+                live = [p for p in ps if p > 0]
+                hint = ''
+                if enough and dead:
+                    hint = (f'\nПозиции {", ".join(map(str, dead))} не читаются совсем: их что-то закрывает '
+                            '(окно, панель RDP или конференции) или они за краем области приёма.')
+                if enough and live and sum(live) / len(live) < 0.8:
+                    hint += ('\nОстальные коды тоже читаются плохо: коды слишком мелкие для канала. '
+                             'Увеличьте «пикс. на модуль» в передатчике.')
+                v_slots.set(txt + hint)
                 # позиция заметно хуже средней — подсветить: причина, скорее всего, в месте на экране
-                l_slots.config(fg=C_BAD if c.max_seq >= 4 and min(ps) < sum(ps) / len(ps) - 0.15 else '#1d1f23')
+                l_slots.config(fg=C_BAD if enough and (dead or min(ps) < avg - 0.15 or hint) else '#1d1f23')
             else:
                 v_slots.set('')
         else:
@@ -962,6 +1014,8 @@ def run_gui(args):
     root.after(100, poll)
     v_out.set(os.path.abspath(rx.outdir))
     v_msg.set('Выберите область с QR-кодами и запустите показ на передатчике.')
+    root.update()
+    state['hidden'] = exclude_from_capture(root)
     root.mainloop()
     stop.set()
     for p in procs:

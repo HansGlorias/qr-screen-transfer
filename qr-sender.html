@@ -58,6 +58,7 @@
     <label>Интервал, мс <input type="number" id="interval" value="250" min="1" step="1"></label>
     <label>Калибровочных кадров <input type="number" id="calFrames" value="40" min="1"></label>
     <label title="Сколько секунд в начале показа повторять первые кадры, пока видеокодек демонстрации разгоняется. 0 — без разгона.">Разгон, с <input type="number" id="warm" value="3" min="0" max="60" step="any"></label>
+    <label title="Сколько секунд подождать после нажатия (и после разворачивания на весь экран), прежде чем показать первый кадр. Экран в это время белый, идёт обратный отсчёт.">Пауза перед показом, с <input type="number" id="delay" value="3" min="0" max="60" step="any"></label>
   </div>
   <div class="row">
     <button id="btnStart" class="primary">Начать</button>
@@ -843,7 +844,7 @@ async function pump(job) {
   finally { job.building = false; }
 }
 function startJob(job) { st.job = job; st.paused = false; nextT = 0; st.stats = []; st.encMs = 0; st.encN = 0; pump(job); refresh(); }
-function stopJob() { st.job = null; st.paused = false; clearCanvas(''); refresh(); }
+function stopJob() { st.job = null; st.countdown = null; st.paused = false; clearCanvas(''); refresh(); }
 function layoutChanged() {
   var job = st.job;
   if (job && job.kind === 'calib') {
@@ -900,8 +901,22 @@ function finishJob(job) {
 // ---------------- кнопки
 // Полный экран включается прямо в обработчике нажатия (иначе браузер не разрешит),
 // а задание создаётся после того, как холст получил новый размер: раскладка и версия «авто» считаются уже для него.
+// Пауза с обратным отсчётом перед первым кадром: разворачивание на весь экран и демонстрация/RDP успевают устояться.
+function countdown(fn) {
+  var sec = num('delay', 3, 0, 60), tok = {}, end = performance.now() + sec * 1000;
+  st.countdown = tok;
+  (function step() {
+    if (st.countdown !== tok) return;   // отменили («Стоп») или нажали другую кнопку
+    var left = Math.ceil((end - performance.now()) / 1000);
+    if (left <= 0) { st.countdown = null; fn(); return; }
+    clearCanvas('Показ начнётся через ' + left + ' с');
+    say('Показ начнётся через ' + left + ' с… «Стоп» — отменить.');
+    setTimeout(step, 200);
+  })();
+}
 function withFullscreen(fn0) {
-  var fn = function () { resize(); fn0(); };   // раскладка — по фактическому размеру холста на этот момент
+  // раскладка — по фактическому размеру холста на момент первого кадра
+  var fn = function () { countdown(function () { resize(); fn0(); }); };
   if (!$('fsAuto').checked || document.fullscreenElement || !stage.requestFullscreen) { fn(); return; }
   stage.requestFullscreen().then(function () {
     st.fsByUs = true;
@@ -1063,7 +1078,7 @@ function refresh() {
   $('status').textContent = lines.join('\n');
   $('btnContinue').disabled = !f;
   $('btnPause').disabled = !job; $('btnPause').textContent = st.paused ? 'Дальше' : 'Пауза';
-  $('btnStop').disabled = !job;
+  $('btnStop').disabled = !job && !st.countdown;
   $('btnRetry').disabled = !tr;
 }
 setInterval(refresh, 300);
