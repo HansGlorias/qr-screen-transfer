@@ -1,0 +1,1087 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR-передатчик</title>
+<style>
+  :root { --bd:#c9ccd1; --fg:#1d1f23; --mut:#5d636b; --acc:#1b5fd1; --bad:#b3261e; --ok:#1e7a34; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:#fff; color:var(--fg); font:13px/18px system-ui, "Segoe UI", sans-serif; }
+  body { display:flex; flex-direction:column; }
+  #bar { flex:none; padding:6px 10px; border-bottom:1px solid var(--bd); background:#f6f7f9; display:flex; flex-direction:column; gap:6px; }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; }
+  label { display:inline-flex; align-items:center; gap:5px; color:var(--mut); }
+  input, select, button { font:inherit; height:24px; }
+  input[type=number] { width:64px; }
+  input[type=file] { height:auto; }
+  button { padding:0 10px; border:1px solid var(--bd); background:#fff; border-radius:4px; cursor:pointer; color:var(--fg); }
+  button.primary { background:var(--acc); color:#fff; border-color:var(--acc); }
+  button:disabled { opacity:.45; cursor:default; }
+  #retryBox { border:1px solid var(--bd); border-radius:6px; padding:6px 8px; background:#fff; display:flex; flex-direction:column; gap:5px; }
+  #retryBox.attn { border-color:#e0a800; background:#fff3c4; box-shadow:0 0 0 2px #ffe08a; }
+  #gaps { flex:1 1 320px; min-width:200px; height:28px; font-size:14px; font-family:ui-monospace, Consolas, monospace; }
+  #btnRetry { height:28px; font-weight:600; }
+  #gapsInfo.err { color:var(--bad); } #gapsInfo.ok { color:var(--ok); }
+  label.chk input { height:auto; margin:0; }
+  #pw { width:200px; }
+  #encInfo.warn { color:#9a6700; } #encInfo.ok { color:var(--ok); }
+  #status { font-family:ui-monospace, Consolas, monospace; white-space:pre-wrap; min-height:36px; }
+  #msg { min-height:18px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }   /* высота не меняется — раскладка кодов не прыгает */
+  #msg.err { color:var(--bad); } #msg.ok { color:var(--ok); } #msg.warn { color:#9a6700; }
+  .hint { color:var(--mut); }
+  #stage { flex:1; min-height:0; position:relative; background:#fff; overflow:hidden; }
+  #cv { position:absolute; left:0; top:0; display:block; image-rendering:pixelated; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="row">
+    <label>Файл <input type="file" id="file"></label>
+    <span class="hint">или</span>
+    <label>тестовый, МБ <input type="number" id="testMb" value="1" min="0.001" step="any"></label>
+    <button id="btnTest">Создать тестовый</button>
+    <span id="fileInfo" class="hint">файл не выбран</span>
+  </div>
+  <div class="row">
+    <label class="chk"><input type="checkbox" id="encOn"> Шифровать (AES-256)</label>
+    <label>Пароль <input type="password" id="pw" autocomplete="new-password" spellcheck="false" disabled></label>
+    <label class="chk"><input type="checkbox" id="pwShow" disabled> показать</label>
+    <span id="encInfo" class="hint">Без шифрования файл может прочитать любой, кто видит экран.</span>
+  </div>
+  <div class="row">
+    <label>Версия QR <select id="ver"></select></label>
+    <label>Коррекция <select id="ecl"><option value="0">L</option><option value="1" selected>M</option><option value="2">Q</option><option value="3">H</option></select></label>
+    <label>Маска <select id="mask"><option value="-1">авто</option></select></label>
+    <label>Пикс. на модуль <input type="number" id="px" value="3" min="1" max="40"></label>
+    <label>Кодов в кадре (0 — макс.) <input type="number" id="maxCodes" value="0" min="0" max="256"></label>
+    <label>Интервал, мс <input type="number" id="interval" value="250" min="1" step="1"></label>
+    <label>Калибровочных кадров <input type="number" id="calFrames" value="40" min="1"></label>
+    <label title="Сколько секунд в начале показа повторять первые кадры, пока видеокодек демонстрации разгоняется. 0 — без разгона.">Разгон, с <input type="number" id="warm" value="3" min="0" max="60" step="any"></label>
+  </div>
+  <div class="row">
+    <button id="btnStart" class="primary">Начать</button>
+    <button id="btnContinue">Продолжить</button>
+    <button id="btnPause">Пауза</button>
+    <button id="btnStop">Стоп</button>
+    <button id="btnFull">Полный экран</button>
+    <label class="chk" title="«Начать», «Продолжить» и «Повторить» сами разворачивают коды на весь экран, а по окончании показа возвращают окно"><input type="checkbox" id="fsAuto" checked> на весь экран при показе</label>
+  </div>
+  <div id="retryBox">
+    <div class="row">
+      <b>Повтор пропусков</b>
+      <span class="hint">В приёмнике нажмите «Копировать номера», вставьте строку сюда и нажмите «Повторить пропущенные» (или Enter).</span>
+    </div>
+    <div class="row">
+      <input type="text" id="gaps" placeholder="например: 7, 19-24, 108" autocomplete="off" spellcheck="false">
+      <button id="btnRetry" class="primary">Повторить пропущенные</button>
+      <span id="gapsInfo" class="hint"></span>
+    </div>
+  </div>
+  <div class="row"><span id="layoutInfo" class="hint"></span></div>
+  <div id="status"></div>
+  <div id="msg"></div>
+</div>
+<div id="stage"><canvas id="cv" width="1" height="1"></canvas></div>
+
+<!-- ======================= Ядро: QR-кодировщик, SHA-256, CRC32, протокол ======================= -->
+<script id="qrcore">
+'use strict';
+var QRCore = (function () {
+  // ---------- QR: таблицы (индекс уровня коррекции: 0=L, 1=M, 2=Q, 3=H; индекс 0 по версии не используется)
+  var ECC_PER_BLOCK = [
+    [-1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28],
+    [-1, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    [-1, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]];
+  var NUM_BLOCKS = [
+    [-1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25],
+    [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49],
+    [-1, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68],
+    [-1, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81]];
+  var FORMAT_ECL_BITS = [1, 0, 3, 2];
+
+  // ---------- GF(256), полином 0x11D
+  var EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  (function () { var x = 1; for (var i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11D; } for (i = 255; i < 512; i++) EXP[i] = EXP[i - 255]; })();
+  function gmul(a, b) { return (a === 0 || b === 0) ? 0 : EXP[LOG[a] + LOG[b]]; }
+
+  function rawDataModules(ver) {
+    var r = (16 * ver + 128) * ver + 64;
+    if (ver >= 2) { var n = Math.floor(ver / 7) + 2; r -= (25 * n - 10) * n - 55; if (ver >= 7) r -= 36; }
+    return r;
+  }
+  function dataCodewords(ver, ecl) { return (rawDataModules(ver) >> 3) - ECC_PER_BLOCK[ecl][ver] * NUM_BLOCKS[ecl][ver]; }
+  function byteCapacity(ver, ecl) { return Math.floor((dataCodewords(ver, ecl) * 8 - 4 - (ver < 10 ? 8 : 16)) / 8); }
+
+  // ---------- Рида — Соломона
+  var divisors = {};
+  function rsDivisor(deg) {
+    if (divisors[deg]) return divisors[deg];
+    var r = new Uint8Array(deg); r[deg - 1] = 1; var root = 1;
+    for (var i = 0; i < deg; i++) {
+      for (var j = 0; j < deg; j++) { r[j] = gmul(r[j], root); if (j + 1 < deg) r[j] ^= r[j + 1]; }
+      root = gmul(root, 2);
+    }
+    return (divisors[deg] = r);
+  }
+  function rsRemainder(data, start, len, div) {
+    var deg = div.length, res = new Uint8Array(deg);
+    for (var i = 0; i < len; i++) {
+      var f = data[start + i] ^ res[0];
+      res.copyWithin(0, 1); res[deg - 1] = 0;
+      if (f) { var lf = LOG[f]; for (var j = 0; j < deg; j++) { var d = div[j]; if (d) res[j] ^= EXP[LOG[d] + lf]; } }
+    }
+    return res;
+  }
+
+  // ---------- Шаблон версии: служебные узоры, порядок обхода данных, маски
+  var templates = {};
+  function template(ver) {
+    if (templates[ver]) return templates[ver];
+    var size = ver * 4 + 17, mods = new Uint8Array(size * size), fn = new Uint8Array(size * size);
+    function set(x, y, dark) { mods[y * size + x] = dark ? 1 : 0; fn[y * size + x] = 1; }
+    var i, j, dx, dy;
+    for (i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    [[3, 3], [size - 4, 3], [3, size - 4]].forEach(function (c) {
+      for (dy = -4; dy <= 4; dy++) for (dx = -4; dx <= 4; dx++) {
+        var d = Math.max(Math.abs(dx), Math.abs(dy)), xx = c[0] + dx, yy = c[1] + dy;
+        if (xx >= 0 && xx < size && yy >= 0 && yy < size) set(xx, yy, d !== 2 && d !== 4);
+      }
+    });
+    var al = [];
+    if (ver > 1) {
+      var na = Math.floor(ver / 7) + 2, step = Math.floor((ver * 8 + na * 3 + 5) / (na * 4 - 4)) * 2;
+      al = [6]; for (var pos = size - 7; al.length < na; pos -= step) al.splice(1, 0, pos);
+      for (i = 0; i < na; i++) for (j = 0; j < na; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === na - 1) || (i === na - 1 && j === 0)) continue;
+        for (dy = -2; dy <= 2; dy++) for (dx = -2; dx <= 2; dx++) set(al[i] + dx, al[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+      }
+    }
+    // резерв под формат (значения пишутся позже) и тёмный модуль
+    for (i = 0; i <= 8; i++) { if (i !== 6) { set(8, i, 0); set(i, 8, 0); } }
+    for (i = 0; i < 8; i++) set(size - 1 - i, 8, 0);
+    for (i = 0; i < 8; i++) set(8, size - 1 - i, 0);
+    set(8, size - 8, 1);
+    if (ver >= 7) {
+      var rem = ver; for (i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      var bits = (ver << 12) | rem;
+      for (i = 0; i < 18; i++) { var b = (bits >>> i) & 1, a = size - 11 + i % 3, c = Math.floor(i / 3); set(a, c, b); set(c, a, b); }
+    }
+    var order = [];
+    for (var right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < size; vert++) for (j = 0; j < 2; j++) {
+        var x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+        if (!fn[y * size + x]) order.push(y * size + x);
+      }
+    }
+    if (order.length !== rawDataModules(ver)) throw new Error('QR: неверный шаблон версии ' + ver);
+    return (templates[ver] = { size: size, mods: mods, order: Int32Array.from(order), masks: [] });
+  }
+  var MASK_FN = [
+    function (x, y) { return (x + y) % 2 === 0; },
+    function (x, y) { return y % 2 === 0; },
+    function (x, y) { return x % 3 === 0; },
+    function (x, y) { return (x + y) % 3 === 0; },
+    function (x, y) { return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; },
+    function (x, y) { return x * y % 2 + x * y % 3 === 0; },
+    function (x, y) { return (x * y % 2 + x * y % 3) % 2 === 0; },
+    function (x, y) { return ((x + y) % 2 + x * y % 3) % 2 === 0; }];
+  function maskBits(t, m) {   // для каждого модуля данных (в порядке order) — инвертировать ли
+    if (t.masks[m]) return t.masks[m];
+    var r = new Uint8Array(t.order.length);
+    for (var i = 0; i < t.order.length; i++) { var p = t.order[i]; r[i] = MASK_FN[m](p % t.size, Math.floor(p / t.size)) ? 1 : 0; }
+    return (t.masks[m] = r);
+  }
+  function drawFormat(m, size, ecl, mask) {
+    var data = (FORMAT_ECL_BITS[ecl] << 3) | mask, rem = data;
+    for (var i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    var bits = ((data << 10) | rem) ^ 0x5412;
+    function s(x, y, k) { m[y * size + x] = (bits >>> k) & 1; }
+    for (i = 0; i <= 5; i++) s(8, i, i);
+    s(8, 7, 6); s(8, 8, 7); s(7, 8, 8);
+    for (i = 9; i < 15; i++) s(14 - i, 8, i);
+    for (i = 0; i < 8; i++) s(size - 1 - i, 8, i);
+    for (i = 8; i < 15; i++) s(8, size - 15 + i, i);
+    m[(size - 8) * size + 8] = 1;
+  }
+  function penalty(m, size) {
+    var result = 0, hist = new Int32Array(7);
+    function addHist(len) { if (hist[0] === 0) len += size; for (var k = 6; k > 0; k--) hist[k] = hist[k - 1]; hist[0] = len; }
+    function countPat() {
+      var n = hist[1], core = n > 0 && hist[2] === n && hist[3] === n * 3 && hist[4] === n && hist[5] === n;
+      return (core && hist[0] >= n * 4 && hist[6] >= n ? 1 : 0) + (core && hist[6] >= n * 4 && hist[0] >= n ? 1 : 0);
+    }
+    for (var pass = 0; pass < 2; pass++) {
+      for (var a = 0; a < size; a++) {
+        var runColor = 0, run = 0; hist.fill(0);
+        for (var b = 0; b < size; b++) {
+          var c = pass === 0 ? m[a * size + b] : m[b * size + a];
+          if (c === runColor) { run++; if (run === 5) result += 3; else if (run > 5) result++; }
+          else { addHist(run); if (!runColor) result += countPat() * 40; runColor = c; run = 1; }
+        }
+        if (runColor) { addHist(run); run = 0; }
+        addHist(run + size); result += countPat() * 40;
+      }
+    }
+    for (var y = 0; y < size - 1; y++) for (var x = 0; x < size - 1; x++) {
+      var i = y * size + x, v = m[i];
+      if (v === m[i + 1] && v === m[i + size] && v === m[i + size + 1]) result += 3;
+    }
+    var dark = 0; for (i = 0; i < m.length; i++) dark += m[i];
+    var total = size * size;
+    return result + (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+  }
+
+  /** Кодирует байты в QR (байтовый режим) заданной версии и уровня коррекции.
+   *  mask: 0..7 или -1 (авто, по штрафу). Возвращает {size, modules: Uint8Array(size*size), mask}. */
+  function encode(bytes, ver, ecl, mask) {
+    var cap = byteCapacity(ver, ecl);
+    if (bytes.length > cap) throw new Error('QR: ' + bytes.length + ' байт не помещается в версию ' + ver + ' (максимум ' + cap + ')');
+    var dcw = dataCodewords(ver, ecl), data = new Uint8Array(dcw), bp = 0;
+    function put(val, n) { for (var k = n - 1; k >= 0; k--) { if ((val >>> k) & 1) data[bp >> 3] |= 0x80 >>> (bp & 7); bp++; } }
+    put(4, 4); put(bytes.length, ver < 10 ? 8 : 16);
+    for (var i = 0; i < bytes.length; i++) put(bytes[i], 8);
+    var capBits = dcw * 8;
+    bp += Math.min(4, capBits - bp); bp = (bp + 7) & ~7;
+    for (var pad = 0xEC; bp < capBits; pad ^= 0xEC ^ 0x11) put(pad, 8);
+
+    // блоки, коррекция, перемежение
+    var nb = NUM_BLOCKS[ecl][ver], eccLen = ECC_PER_BLOCK[ecl][ver], rawCw = rawDataModules(ver) >> 3;
+    var numShort = nb - rawCw % nb, shortData = Math.floor(rawCw / nb) - eccLen;
+    var div = rsDivisor(eccLen), starts = [], lens = [], eccs = [], k = 0;
+    for (var b = 0; b < nb; b++) { var len = shortData + (b < numShort ? 0 : 1); starts.push(k); lens.push(len); eccs.push(rsRemainder(data, k, len, div)); k += len; }
+    var cw = new Uint8Array(rawCw), o = 0;
+    for (i = 0; i <= shortData; i++) for (b = 0; b < nb; b++) if (i < lens[b]) cw[o++] = data[starts[b] + i];
+    for (i = 0; i < eccLen; i++) for (b = 0; b < nb; b++) cw[o++] = eccs[b][i];
+
+    var t = template(ver), size = t.size, order = t.order;
+    var base = t.mods.slice(), nbits = rawCw * 8;
+    for (i = 0; i < nbits; i++) base[order[i]] = (cw[i >> 3] >>> (7 - (i & 7))) & 1;
+
+    function withMask(mk) {
+      var mm = base.slice(), mb = maskBits(t, mk);
+      for (var q = 0; q < order.length; q++) if (mb[q]) mm[order[q]] ^= 1;
+      drawFormat(mm, size, ecl, mk);
+      return mm;
+    }
+    if (mask >= 0 && mask <= 7) return { size: size, modules: withMask(mask), mask: mask };
+    var best = null, bestScore = Infinity, bestMask = 0;
+    for (var mk = 0; mk < 8; mk++) { var mm = withMask(mk), sc = penalty(mm, size); if (sc < bestScore) { bestScore = sc; best = mm; bestMask = mk; } }
+    return { size: size, modules: best, mask: bestMask };
+  }
+
+  // ---------- SHA-256 (потоковый)
+  var K = new Int32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  function Sha256() {
+    this.h = new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+    this.w = new Int32Array(64); this.buf = new Uint8Array(64); this.bufLen = 0; this.total = 0;
+  }
+  Sha256.prototype._block = function (d, p) {
+    var w = this.w, h = this.h, t;
+    for (t = 0; t < 16; t++, p += 4) w[t] = (d[p] << 24) | (d[p + 1] << 16) | (d[p + 2] << 8) | d[p + 3];
+    for (t = 16; t < 64; t++) {
+      var x = w[t - 15], y = w[t - 2];
+      var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+      var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    }
+    var a = h[0], b = h[1], c = h[2], dd = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (t = 0; t < 64; t++) {
+      var S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      var t1 = (hh + S1 + ((e & f) ^ (~e & g)) + K[t] + w[t]) | 0;
+      var S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      var t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      hh = g; g = f; f = e; e = (dd + t1) | 0; dd = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + dd) | 0;
+    h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+  };
+  Sha256.prototype.update = function (d) {
+    var i = 0, n = d.length; this.total += n;
+    if (this.bufLen) {
+      var k = Math.min(64 - this.bufLen, n); this.buf.set(d.subarray(0, k), this.bufLen); this.bufLen += k; i = k;
+      if (this.bufLen < 64) return this;
+      this._block(this.buf, 0); this.bufLen = 0;
+    }
+    for (; i + 64 <= n; i += 64) this._block(d, i);
+    if (i < n) { this.buf.set(d.subarray(i), 0); this.bufLen = n - i; }
+    return this;
+  };
+  Sha256.prototype.digest = function () {
+    var bits = this.total * 8, hi = Math.floor(bits / 4294967296), lo = bits >>> 0;
+    var pad = new Uint8Array(((this.bufLen + 9 + 63) >> 6 << 6) - this.bufLen);
+    pad[0] = 0x80; var L = pad.length;
+    pad[L - 8] = hi >>> 24; pad[L - 7] = hi >>> 16; pad[L - 6] = hi >>> 8; pad[L - 5] = hi;
+    pad[L - 4] = lo >>> 24; pad[L - 3] = lo >>> 16; pad[L - 2] = lo >>> 8; pad[L - 1] = lo;
+    var total = this.total; this.update(pad); this.total = total;
+    var out = new Uint8Array(32);
+    for (var i = 0; i < 8; i++) { var v = this.h[i]; out[i * 4] = v >>> 24; out[i * 4 + 1] = v >>> 16; out[i * 4 + 2] = v >>> 8; out[i * 4 + 3] = v; }
+    return out;
+  };
+
+  // ---------- CRC32 (как zlib.crc32)
+  var CRC_T = new Int32Array(256);
+  (function () { for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1); CRC_T[n] = c; } })();
+  function crc32(d, start, end) {
+    var c = -1; start = start || 0; end = end === undefined ? d.length : end;
+    for (var i = start; i < end; i++) c = CRC_T[(c ^ d[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  }
+
+  // ---------- SHA-256: сжатие одного блока из 16 слов (для быстрого PBKDF2)
+  var SHA_IV = new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  function shaCompress(h, w) {   // w — Int32Array(64), заполнены w[0..15]
+    var t;
+    for (t = 16; t < 64; t++) {
+      var x = w[t - 15], y = w[t - 2];
+      var s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+      var s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+      w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+    }
+    var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (t = 0; t < 64; t++) {
+      var t1 = (hh + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + K[t] + w[t]) | 0;
+      var t2 = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+    h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+  }
+  function sha256(bytes) { return new Sha256().update(bytes).digest(); }
+  function concat() {
+    var n = 0, i; for (i = 0; i < arguments.length; i++) n += arguments[i].length;
+    var out = new Uint8Array(n), p = 0; for (i = 0; i < arguments.length; i++) { out.set(arguments[i], p); p += arguments[i].length; }
+    return out;
+  }
+
+  // ---------- PBKDF2-HMAC-SHA256, ключ 32 байта (RFC 8018)
+  function pbkdf2Sha256(pw, salt, iter) {
+    var kb = new Uint8Array(64), w = new Int32Array(64), t;
+    kb.set(pw.length > 64 ? sha256(pw) : pw);
+    var ist = new Int32Array(SHA_IV), ost = new Int32Array(SHA_IV);
+    for (t = 0; t < 16; t++) w[t] = ((kb[4 * t] ^ 0x36) << 24) | ((kb[4 * t + 1] ^ 0x36) << 16) | ((kb[4 * t + 2] ^ 0x36) << 8) | (kb[4 * t + 3] ^ 0x36);
+    shaCompress(ist, w);
+    for (t = 0; t < 16; t++) w[t] = ((kb[4 * t] ^ 0x5c) << 24) | ((kb[4 * t + 1] ^ 0x5c) << 16) | ((kb[4 * t + 2] ^ 0x5c) << 8) | (kb[4 * t + 3] ^ 0x5c);
+    shaCompress(ost, w);
+    // U1 = HMAC(P, salt || 00000001) — обычным потоковым SHA-256 от сохранённых состояний
+    var hi = new Sha256(); hi.h.set(ist); hi.total = 64; hi.update(salt); hi.update(new Uint8Array([0, 0, 0, 1]));
+    var ho = new Sha256(); ho.h.set(ost); ho.total = 64; ho.update(hi.digest());
+    var u1 = ho.digest(), U = new Int32Array(8), T = new Int32Array(8), s = new Int32Array(8);
+    for (t = 0; t < 8; t++) U[t] = T[t] = (u1[4 * t] << 24) | (u1[4 * t + 1] << 16) | (u1[4 * t + 2] << 8) | u1[4 * t + 3];
+    for (var j = 1; j < iter; j++) {   // U_j = HMAC(P, U_{j-1}): по одному сжатию на внутренний и внешний хеш
+      s.set(ist); for (t = 0; t < 8; t++) w[t] = U[t];
+      w[8] = 0x80000000; w[9] = w[10] = w[11] = w[12] = w[13] = w[14] = 0; w[15] = 768;
+      shaCompress(s, w);
+      for (t = 0; t < 8; t++) w[t] = s[t];
+      w[8] = 0x80000000; w[9] = w[10] = w[11] = w[12] = w[13] = w[14] = 0; w[15] = 768;
+      s.set(ost); shaCompress(s, w);
+      for (t = 0; t < 8; t++) { U[t] = s[t]; T[t] ^= s[t]; }
+    }
+    var out = new Uint8Array(32);
+    for (t = 0; t < 8; t++) { out[4 * t] = T[t] >>> 24; out[4 * t + 1] = T[t] >>> 16; out[4 * t + 2] = T[t] >>> 8; out[4 * t + 3] = T[t]; }
+    return out;
+  }
+
+  // ---------- AES-256 (только шифрование: GCM использует его в режиме счётчика)
+  var SBOX = new Uint8Array(256), TE0 = new Int32Array(256), TE1 = new Int32Array(256), TE2 = new Int32Array(256), TE3 = new Int32Array(256);
+  (function () {
+    var exp = new Uint8Array(256), log = new Uint8Array(256), x = 1, i;
+    function xt(v) { return ((v << 1) ^ (v & 0x80 ? 0x11b : 0)) & 0xff; }
+    for (i = 0; i < 255; i++) { exp[i] = x; log[x] = i; x ^= xt(x); }   // генератор 3
+    for (i = 0; i < 256; i++) {
+      var inv = i ? exp[(255 - log[i]) % 255] : 0, s = inv;
+      for (var r = 1; r <= 4; r++) s ^= ((inv << r) | (inv >>> (8 - r))) & 0xff;
+      s ^= 0x63; SBOX[i] = s;
+      var t = (xt(s) << 24) | (s << 16) | (s << 8) | (xt(s) ^ s);
+      TE0[i] = t; TE1[i] = (t >>> 8) | (t << 24); TE2[i] = (t >>> 16) | (t << 16); TE3[i] = (t >>> 24) | (t << 8);
+    }
+  })();
+  function aesExpand256(key) {
+    var w = new Int32Array(60), i, t, rcon = 1;
+    for (i = 0; i < 8; i++) w[i] = (key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3];
+    for (i = 8; i < 60; i++) {
+      t = w[i - 1];
+      if (i % 8 === 0) {
+        t = (t << 8) | (t >>> 24);
+        t = (SBOX[t >>> 24] << 24) | (SBOX[(t >>> 16) & 255] << 16) | (SBOX[(t >>> 8) & 255] << 8) | SBOX[t & 255];
+        t ^= rcon << 24; rcon = ((rcon << 1) ^ (rcon & 0x80 ? 0x11b : 0)) & 0xff;
+      } else if (i % 8 === 4) {
+        t = (SBOX[t >>> 24] << 24) | (SBOX[(t >>> 16) & 255] << 16) | (SBOX[(t >>> 8) & 255] << 8) | SBOX[t & 255];
+      }
+      w[i] = w[i - 8] ^ t;
+    }
+    return w;
+  }
+  function aesBlock(rk, inp, out) {   // inp, out — Int32Array(4), слова big-endian
+    var s0 = inp[0] ^ rk[0], s1 = inp[1] ^ rk[1], s2 = inp[2] ^ rk[2], s3 = inp[3] ^ rk[3], t0, t1, t2, t3, k = 4;
+    for (var r = 1; r < 14; r++, k += 4) {
+      t0 = TE0[s0 >>> 24] ^ TE1[(s1 >>> 16) & 255] ^ TE2[(s2 >>> 8) & 255] ^ TE3[s3 & 255] ^ rk[k];
+      t1 = TE0[s1 >>> 24] ^ TE1[(s2 >>> 16) & 255] ^ TE2[(s3 >>> 8) & 255] ^ TE3[s0 & 255] ^ rk[k + 1];
+      t2 = TE0[s2 >>> 24] ^ TE1[(s3 >>> 16) & 255] ^ TE2[(s0 >>> 8) & 255] ^ TE3[s1 & 255] ^ rk[k + 2];
+      t3 = TE0[s3 >>> 24] ^ TE1[(s0 >>> 16) & 255] ^ TE2[(s1 >>> 8) & 255] ^ TE3[s2 & 255] ^ rk[k + 3];
+      s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+    }
+    out[0] = ((SBOX[s0 >>> 24] << 24) | (SBOX[(s1 >>> 16) & 255] << 16) | (SBOX[(s2 >>> 8) & 255] << 8) | SBOX[s3 & 255]) ^ rk[k];
+    out[1] = ((SBOX[s1 >>> 24] << 24) | (SBOX[(s2 >>> 16) & 255] << 16) | (SBOX[(s3 >>> 8) & 255] << 8) | SBOX[s0 & 255]) ^ rk[k + 1];
+    out[2] = ((SBOX[s2 >>> 24] << 24) | (SBOX[(s3 >>> 16) & 255] << 16) | (SBOX[(s0 >>> 8) & 255] << 8) | SBOX[s1 & 255]) ^ rk[k + 2];
+    out[3] = ((SBOX[s3 >>> 24] << 24) | (SBOX[(s0 >>> 16) & 255] << 16) | (SBOX[(s1 >>> 8) & 255] << 8) | SBOX[s2 & 255]) ^ rk[k + 3];
+  }
+
+  // ---------- AES-256-GCM (NIST SP 800-38D), nonce 12 байт, тег 16 байт
+  function AesGcm(key) {
+    if (key.length !== 32) throw new Error('нужен ключ 32 байта');
+    this.rk = aesExpand256(key); this.H = new Int32Array(4);
+    aesBlock(this.rk, new Int32Array(4), this.H);
+  }
+  function ghashBlock(Y, H, b, p, n) {   // Y = (Y ^ блок) · H в GF(2^128); n — байт в блоке (≤16)
+    var x = [0, 0, 0, 0];
+    for (var i = 0; i < n; i++) x[i >> 2] |= b[p + i] << (24 - 8 * (i & 3));
+    var x0 = Y[0] ^ x[0], x1 = Y[1] ^ x[1], x2 = Y[2] ^ x[2], x3 = Y[3] ^ x[3];
+    var z0 = 0, z1 = 0, z2 = 0, z3 = 0, v0 = H[0], v1 = H[1], v2 = H[2], v3 = H[3];
+    for (var k = 0; k < 128; k++) {
+      var xw = k < 32 ? x0 : k < 64 ? x1 : k < 96 ? x2 : x3;
+      if ((xw >>> (31 - (k & 31))) & 1) { z0 ^= v0; z1 ^= v1; z2 ^= v2; z3 ^= v3; }
+      var lsb = v3 & 1;
+      v3 = (v3 >>> 1) | (v2 << 31); v2 = (v2 >>> 1) | (v1 << 31); v1 = (v1 >>> 1) | (v0 << 31); v0 = v0 >>> 1;
+      if (lsb) v0 ^= 0xe1000000;
+    }
+    Y[0] = z0; Y[1] = z1; Y[2] = z2; Y[3] = z3;
+  }
+  AesGcm.prototype._run = function (nonce, aad, input, enc) {
+    // возвращает {out, tag}; при enc=true GHASH считается по выходу (шифртексту), иначе по входу
+    var rk = this.rk, H = this.H, Y = new Int32Array(4), ctr = new Int32Array(4), ks = new Int32Array(4), i, j;
+    for (i = 0; i < 3; i++) ctr[i] = (nonce[4 * i] << 24) | (nonce[4 * i + 1] << 16) | (nonce[4 * i + 2] << 8) | nonce[4 * i + 3];
+    ctr[3] = 1;
+    var j0 = new Int32Array(ctr), out = new Uint8Array(input.length);
+    for (i = 0; i < aad.length; i += 16) ghashBlock(Y, H, aad, i, Math.min(16, aad.length - i));
+    for (i = 0; i < input.length; i += 16) {
+      ctr[3] = (ctr[3] + 1) | 0; aesBlock(rk, ctr, ks);
+      var n = Math.min(16, input.length - i);
+      for (j = 0; j < n; j++) out[i + j] = input[i + j] ^ (ks[j >> 2] >>> (24 - 8 * (j & 3)));
+      ghashBlock(Y, H, enc ? out : input, i, n);
+    }
+    var lb = new Uint8Array(16), al = aad.length * 8, cl = input.length * 8;
+    u32(lb, 0, Math.floor(al / 4294967296)); u32(lb, 4, al >>> 0); u32(lb, 8, Math.floor(cl / 4294967296)); u32(lb, 12, cl >>> 0);
+    ghashBlock(Y, H, lb, 0, 16);
+    aesBlock(rk, j0, ks);
+    var tag = new Uint8Array(16);
+    for (j = 0; j < 4; j++) u32(tag, 4 * j, Y[j] ^ ks[j]);
+    return { out: out, tag: tag };
+  };
+  AesGcm.prototype.encrypt = function (nonce, aad, pt) {   // -> шифртекст || тег
+    var r = this._run(nonce, aad, pt, true), res = new Uint8Array(pt.length + 16);
+    res.set(r.out); res.set(r.tag, pt.length); return res;
+  };
+  AesGcm.prototype.decrypt = function (nonce, aad, ct) {   // для самопроверки; null — тег не сошёлся
+    if (ct.length < 16) return null;
+    var body = ct.subarray(0, ct.length - 16), r = this._run(nonce, aad, body, false), d = 0;
+    for (var i = 0; i < 16; i++) d |= r.tag[i] ^ ct[body.length + i];
+    return d ? null : r.out;
+  };
+
+  // ---------- Протокол кадров (big-endian)
+  //  DATA  0xA1 | fid u32 | idx u32 | total u32 | chunk u16 | crc32(payload) u32 | payload
+  //  META  0xA2 | fid u32 | total u32 | chunk u16 | size u64 | sha256[32] | nameLen u16 | name utf8 | crc32(всё выше) u32
+  //  CALIB 0xA3 | sid u32 | seq u32 | frames u32 | slot u16 | slots u16 | случайные байты | crc32(всё выше) u32
+  var T_DATA = 0xA1, T_META = 0xA2, T_CALIB = 0xA3, DATA_HDR = 19, META_MIN = 57, CALIB_MIN = 21;
+  function u32(b, p, v) { b[p] = v >>> 24; b[p + 1] = v >>> 16; b[p + 2] = v >>> 8; b[p + 3] = v; }
+  function u16(b, p, v) { b[p] = v >>> 8; b[p + 1] = v; }
+  function buildData(fid, idx, total, chunk, payload) {
+    var b = new Uint8Array(DATA_HDR + payload.length);
+    b[0] = T_DATA; u32(b, 1, fid); u32(b, 5, idx); u32(b, 9, total); u16(b, 13, chunk); u32(b, 15, crc32(payload)); b.set(payload, DATA_HDR);
+    return b;
+  }
+  function buildMeta(fid, total, chunk, size, sha, name, maxLen) {
+    var nb = new TextEncoder().encode(name || '');
+    var room = Math.max(0, Math.min(1000, (maxLen || 4096) - META_MIN));
+    if (nb.length > room) {   // обрезаем имя по границе символа
+      var s = name; while (new TextEncoder().encode(s).length > room) s = s.slice(0, -1); nb = new TextEncoder().encode(s);
+    }
+    var b = new Uint8Array(META_MIN + nb.length);
+    b[0] = T_META; u32(b, 1, fid); u32(b, 5, total); u16(b, 9, chunk);
+    u32(b, 11, Math.floor(size / 4294967296)); u32(b, 15, size >>> 0);
+    b.set(sha, 19); u16(b, 51, nb.length); b.set(nb, 53);
+    u32(b, 53 + nb.length, crc32(b, 0, 53 + nb.length));
+    return padRandom(b, maxLen);
+  }
+  // Короткий кадр в большом QR кодировщик добивает повторяющимися байтами 0xEC 0x11, и код выглядит полосатым.
+  // Метаданные дополняем случайными байтами до ёмкости кода: приёмник читает поля по длинам и CRC, хвост пропускает.
+  function padRandom(b, len) {
+    if (!len || len <= b.length) return b;
+    var out = new Uint8Array(len), tail = out.subarray(b.length);
+    out.set(b);
+    for (var o = 0; o < tail.length; o += 65536) crypto.getRandomValues(tail.subarray(o, Math.min(tail.length, o + 65536)));
+    return out;
+  }
+  // ---------- Зашифрованная передача (AES-256-GCM, ключ из пароля через PBKDF2-HMAC-SHA256)
+  //  EDATA 0xA5 | как DATA, но payload = AES-GCM(часть) || тег 16; chunk — размер открытой части;
+  //               nonce = 8 нулей || idx u32; AAD = первые 15 байт кадра (тип, fid, idx, total, chunk)
+  //  EMETA 0xA4 | fid u32 | total u32 | chunk u16 | size u64 | salt[16] | iter u32 | encLen u16 |
+  //               AES-GCM(sha256[32] | nameLen u16 | name) || тег | crc32(всё выше) u32;
+  //               nonce = 12 байт 0xFF; AAD = байты до encLen (39 байт)
+  //  salt = SHA-256("qr-transfer salt v1" | sha256 файла | пароль)[0..16] — тот же файл и пароль дают тот же ключ,
+  //  поэтому передачу можно продолжить и после перезагрузки страницы; fid = SHA-256("qr-transfer fid v1" | ключ)[0..4]
+  var T_EMETA = 0xA4, T_EDATA = 0xA5, TAG = 16, EMETA_MIN = 41 + 32 + 2 + TAG + 4, KDF_ITER = 600000;
+  var META_NONCE = new Uint8Array(12).fill(0xFF);
+  function makeKey(password, fileSha, iter) {
+    var te = new TextEncoder(), pw = te.encode(password);
+    var salt = sha256(concat(te.encode('qr-transfer salt v1'), fileSha, pw)).subarray(0, 16);
+    var key = pbkdf2Sha256(pw, salt, iter);
+    var f = sha256(concat(te.encode('qr-transfer fid v1'), key));
+    return { aes: new AesGcm(key), salt: new Uint8Array(salt), iter: iter, fid: ((f[0] << 24) | (f[1] << 16) | (f[2] << 8) | f[3]) >>> 0 };
+  }
+  function buildEData(k, idx, total, chunk, plain) {
+    var b = new Uint8Array(DATA_HDR + plain.length + TAG), nonce = new Uint8Array(12);
+    b[0] = T_EDATA; u32(b, 1, k.fid); u32(b, 5, idx); u32(b, 9, total); u16(b, 13, chunk);
+    u32(nonce, 8, idx);
+    b.set(k.aes.encrypt(nonce, b.subarray(0, 15), plain), DATA_HDR);
+    u32(b, 15, crc32(b, DATA_HDR));
+    return b;
+  }
+  function buildEMeta(k, total, chunk, size, sha, name, maxLen) {
+    var room = Math.max(0, Math.min(1000, (maxLen || 4096) - EMETA_MIN)), te = new TextEncoder(), s = name || '';
+    while (te.encode(s).length > room) s = s.slice(0, -1);
+    var nb = te.encode(s), secret = new Uint8Array(34 + nb.length);
+    secret.set(sha, 0); u16(secret, 32, nb.length); secret.set(nb, 34);
+    var b = new Uint8Array(EMETA_MIN + nb.length);
+    b[0] = T_EMETA; u32(b, 1, k.fid); u32(b, 5, total); u16(b, 9, chunk);
+    u32(b, 11, Math.floor(size / 4294967296)); u32(b, 15, size >>> 0);
+    b.set(k.salt, 19); u32(b, 35, k.iter); u16(b, 39, secret.length + TAG);
+    b.set(k.aes.encrypt(META_NONCE, b.subarray(0, 39), secret), 41);
+    u32(b, b.length - 4, crc32(b, 0, b.length - 4));
+    return padRandom(b, maxLen);
+  }
+
+  function buildCalib(sid, seq, frames, slot, slots, len) {
+    var b = new Uint8Array(Math.max(CALIB_MIN, len));
+    var rnd = b.subarray(17, b.length - 4);
+    for (var o = 0; o < rnd.length; o += 65536) crypto.getRandomValues(rnd.subarray(o, Math.min(rnd.length, o + 65536)));
+    b[0] = T_CALIB; u32(b, 1, sid); u32(b, 5, seq); u32(b, 9, frames); u16(b, 13, slot); u16(b, 15, slots);
+    u32(b, b.length - 4, crc32(b, 0, b.length - 4));
+    return b;
+  }
+
+  // ---------- Номера частей: строка «7, 19-24, 108» (нумерация с 1) <-> индексы (с 0)
+  function parseRanges(str, total) {
+    var set = new Uint8Array(total), out = [], toks = String(str).split(/[\s,;]+/).filter(Boolean);
+    if (!toks.length) throw new Error('строка пропусков пустая');
+    toks.forEach(function (tk) {
+      var m = /^(\d+)(?:(?:-|–|—|\.\.)(\d+))?$/.exec(tk);
+      if (!m) throw new Error('не понял «' + tk + '»');
+      var a = +m[1], b = m[2] ? +m[2] : a;
+      if (a > b) { var t = a; a = b; b = t; }
+      if (a < 1 || b > total) throw new Error('«' + tk + '» вне диапазона 1–' + total);
+      for (var i = a - 1; i < b; i++) set[i] = 1;
+    });
+    for (var i = 0; i < total; i++) if (set[i]) out.push(i);
+    return out;
+  }
+  function formatRanges(idx) {   // idx — возрастающие индексы с 0
+    var parts = [];
+    for (var i = 0; i < idx.length;) {
+      var j = i; while (j + 1 < idx.length && idx[j + 1] === idx[j] + 1) j++;
+      parts.push(i === j ? String(idx[i] + 1) : (idx[i] + 1) + '-' + (idx[j] + 1)); i = j + 1;
+    }
+    return parts.join(', ');
+  }
+  function hex(b) { return Array.prototype.map.call(b, function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join(''); }
+
+  return {
+    encode: encode, byteCapacity: byteCapacity, Sha256: Sha256, crc32: crc32, hex: hex,
+    buildData: buildData, buildMeta: buildMeta, buildCalib: buildCalib, parseRanges: parseRanges, formatRanges: formatRanges,
+    DATA_HDR: DATA_HDR, META_MIN: META_MIN, CALIB_MIN: CALIB_MIN,
+    pbkdf2Sha256: pbkdf2Sha256, AesGcm: AesGcm, makeKey: makeKey, buildEData: buildEData, buildEMeta: buildEMeta,
+    TAG: TAG, EMETA_MIN: EMETA_MIN, KDF_ITER: KDF_ITER
+  };
+})();
+</script>
+
+<!-- ======================= Интерфейс и показ кадров ======================= -->
+<script>
+(function () {
+'use strict';
+var C = QRCore;
+var $ = function (id) { return document.getElementById(id); };
+var cv = $('cv'), stage = $('stage');
+var ctx = cv.getContext('2d', { alpha: false });
+var dpr = 1, QZ = 4;   // QZ — поле вокруг кода, модулей
+
+$('ver').add(new Option('авто', '0', true, true));
+for (var v = 1; v <= 40; v++) $('ver').add(new Option(String(v), String(v)));
+for (var m = 0; m < 8; m++) $('mask').add(new Option(String(m), String(m)));
+
+function num(id, def, min, max) { var x = Number($(id).value); if (!isFinite(x)) x = def; return Math.min(max, Math.max(min, x)); }
+function settings() {
+  var s = { ver: +$('ver').value, ecl: +$('ecl').value, mask: +$('mask').value,
+    px: Math.round(num('px', 3, 1, 40)), maxCodes: Math.round(num('maxCodes', 0, 0, 256)),
+    interval: num('interval', 250, 1, 600000), calFrames: Math.round(num('calFrames', 40, 1, 1e6)), warm: num('warm', 3, 0, 60) };
+  s.auto = !s.ver;
+  if (s.auto) s.ver = autoVersion(s.px, s.maxCodes, s.ecl, $('encOn').checked);
+  return s;
+}
+// «авто»: версия, при которой в кадр помещается больше всего полезных данных (при заданном размере модуля)
+function autoVersion(px, maxCodes, ecl, enc, W, H) {
+  var best = 0, bestV = 40;   // ничего не помещается — останется 40, и раскладка скажет «не помещается»
+  for (var v = 1; v <= 40; v++) {
+    var cap = C.byteCapacity(v, ecl), chunk = cap - C.DATA_HDR - (enc ? C.TAG : 0);
+    if (cap < (enc ? C.EMETA_MIN : C.META_MIN) + 8 || chunk < 16) continue;
+    var bytes = layoutFor(v, px, maxCodes, W, H).n * chunk;
+    if (bytes > 0 && bytes >= best) { best = bytes; bestV = v; }   // при равенстве — версия крупнее: меньше кодов, быстрее кодирование
+  }
+  return bestV;
+}
+function warmFrames(s) {   // кадров разгона при текущем интервале
+  return s.warm > 0 ? Math.max(1, Math.ceil(s.warm * 1000 / s.interval)) : 0;
+}
+function fmtBytes(n) { return n < 1024 ? n + ' Б' : n < 1048576 ? (n / 1024).toFixed(1) + ' КБ' : n < 1073741824 ? (n / 1048576).toFixed(2) + ' МБ' : (n / 1073741824).toFixed(2) + ' ГБ'; }
+function fmtDur(s) { if (!isFinite(s)) return '—'; s = Math.round(s); var h = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60; return (h ? h + ' ч ' : '') + (h || mm ? mm + ' мин ' : '') + ss + ' с'; }
+var ECL = 'LMQH';
+
+var st = { file: null, hash: null, transfer: null, job: null, paused: false, pendingContinue: false, stats: [], encMs: 0, encN: 0 };
+
+function say(text, cls) {
+  var e = $('msg'); e.textContent = text || ''; e.title = text || ''; e.className = cls || '';
+  if (cls === 'err' && st.fsByUs) leaveFullscreen();   // ошибку на полном экране не видно
+}
+
+// ---------------- файл и SHA-256
+$('file').addEventListener('change', function (e) { var f = e.target.files[0]; if (f) setFile(f, f.name); });
+$('btnTest').onclick = function () {
+  var size = Math.round(num('testMb', 1, 0.000001, 4096) * 1048576), parts = [];
+  for (var off = 0; off < size; off += 1048576) {
+    var n = Math.min(1048576, size - off), u = new Uint8Array(n);
+    for (var q = 0; q < n; q += 65536) crypto.getRandomValues(u.subarray(q, Math.min(n, q + 65536)));
+    parts.push(u);
+  }
+  $('file').value = '';
+  setFile(new Blob(parts), 'test_' + size + '.bin');
+};
+function setFile(blob, name) {
+  stopJob(); st.file = { blob: blob, name: name, size: blob.size }; st.transfer = null; st.pendingContinue = false;
+  $('retryBox').classList.remove('attn'); checkGaps();
+  say(''); hashFile(); refresh();
+}
+function hashFile() {
+  var token = {}, h = new C.Sha256(), blob = st.file.blob, step = 8 << 20, t0 = performance.now();
+  st.hash = { token: token, done: false, progress: 0, sha: null, error: null };
+  (async function () {
+    try {
+      for (var off = 0; off < blob.size; off += step) {
+        var buf = new Uint8Array(await blob.slice(off, Math.min(blob.size, off + step)).arrayBuffer());
+        if (st.hash.token !== token) return;
+        h.update(buf); st.hash.progress = (off + buf.length) / blob.size; refresh();
+      }
+      st.hash.sha = h.digest(); st.hash.done = true; st.hash.ms = performance.now() - t0; refresh();
+      if (st.pendingContinue) { st.pendingContinue = false; doContinue(); }
+    } catch (e) { if (st.hash.token === token) { st.hash.error = String(e); refresh(); } }
+  })();
+}
+
+// ---------------- холст и раскладка
+var dpBox = null;   // точный размер области в пикселях экрана — от ResizeObserver (device-pixel-content-box), если браузер умеет
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  var r = stage.getBoundingClientRect(), W, H, cssW, cssH;
+  if (dpBox) {
+    // браузер сам совместил область с пикселями экрана: холст ровно этого размера ложится 1:1
+    W = dpBox.w; H = dpBox.h; cssW = r.width; cssH = r.height;
+    cv.style.left = '0px'; cv.style.top = '0px';
+  } else {
+    W = Math.max(1, Math.floor(r.width * dpr)); H = Math.max(1, Math.floor(r.height * dpr)); cssW = W / dpr; cssH = H / dpr;
+    // сдвиг, чтобы пиксели холста легли ровно на пиксели экрана
+    var fx = (r.left * dpr) % 1, fy = (r.top * dpr) % 1;
+    cv.style.left = (fx ? (1 - fx) / dpr : 0) + 'px'; cv.style.top = (fy ? (1 - fy) / dpr : 0) + 'px';
+  }
+  if (W !== cv.width || H !== cv.height) {
+    cv.width = W; cv.height = H; cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px';
+    ctx = cv.getContext('2d', { alpha: false }); ctx.imageSmoothingEnabled = false;
+    clearCanvas(lastText);   // после смены размера холст пустой (чёрный)
+    layoutChanged();
+  }
+}
+var ro = new ResizeObserver(function (entries) {
+  var e = entries[entries.length - 1], b = e.devicePixelContentBoxSize && e.devicePixelContentBoxSize[0];
+  if (b && b.inlineSize > 0 && b.blockSize > 0) dpBox = { w: b.inlineSize, h: b.blockSize };
+  resize();
+});
+try { ro.observe(stage, { box: 'device-pixel-content-box' }); } catch (e) { ro.observe(stage); }
+window.addEventListener('resize', resize);
+
+function computeLayout(ver) { var s = settings(); return layoutFor(ver, s.px, s.maxCodes); }
+// Соседние коды делят поле (QZ модулей) между собой: шаг сетки — код + одно поле, плюс поле по краю.
+function layoutFor(ver, px, maxCodes, W0, H0) {   // W0, H0 — размер области в пикселях экрана (по умолчанию холст)
+  var size = ver * 4 + 17, pitch = (size + QZ) * px, edge = QZ * px, statusH = Math.round(20 * dpr);
+  var W = W0 || cv.width, H = (H0 || cv.height) - statusH;
+  var cols = Math.max(0, Math.floor((W - edge) / pitch)), rows = Math.max(0, Math.floor((H - edge) / pitch));
+  if (maxCodes > 0) while (cols * rows > maxCodes) { if (cols >= rows && cols > 1) cols--; else rows--; }
+  var usedW = cols * pitch + edge, usedH = rows * pitch + edge;
+  return { ver: ver, size: size, px: px, pitch: pitch, side: (size + 2 * QZ) * px, cols: cols, rows: rows, n: cols * rows,
+    x0: Math.floor((W - usedW) / 2), y0: Math.floor((H - usedH) / 2), statusH: statusH,
+    fill: cols && rows ? (cols * rows * size * size * px * px) / (W * (H + statusH)) : 0 };
+}
+function screenPx() { return [Math.round(screen.width * dpr), Math.round(screen.height * dpr)]; }
+
+var off = null, octx = null, oimg = null, o32 = null;
+function blit(mods, size, x, y, px) {
+  if (!off || off.width !== size) {
+    off = document.createElement('canvas'); off.width = off.height = size;
+    octx = off.getContext('2d'); oimg = octx.createImageData(size, size); o32 = new Uint32Array(oimg.data.buffer);
+  }
+  for (var i = 0; i < mods.length; i++) o32[i] = mods[i] ? 0xFF000000 : 0xFFFFFFFF;
+  octx.putImageData(oimg, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(off, x, y, size * px, size * px);
+}
+var lastText = '';
+function clearCanvas(text) {
+  lastText = text || '';
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (text) { ctx.fillStyle = '#5d636b'; ctx.font = Math.round(16 * dpr) + 'px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, cv.width / 2, cv.height / 2); }
+}
+function drawFrame(fr, L) {
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  for (var k = 0; k < fr.codes.length && k < L.n; k++) {
+    var c = k % L.cols, r = Math.floor(k / L.cols);
+    blit(fr.codes[k], fr.size, L.x0 + QZ * L.px + c * L.pitch, L.y0 + QZ * L.px + r * L.pitch, L.px);
+  }
+  ctx.fillStyle = '#777'; ctx.font = Math.round(12 * dpr) + 'px ui-monospace, Consolas, monospace';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(fr.label + (document.fullscreenElement ? '      пробел — пауза, Esc — выйти из полного экрана' : ''), Math.round(8 * dpr), cv.height - L.statusH / 2);
+}
+
+// ---------------- задания показа
+function encodeAll(payloads, ver, ecl, mask) {
+  var t0 = performance.now(), codes = [], size = 0;
+  for (var i = 0; i < payloads.length; i++) { var q = C.encode(payloads[i], ver, ecl, mask); codes.push(q.modules); size = q.size; }
+  st.encMs += performance.now() - t0; st.encN += payloads.length;
+  return { codes: codes, size: size };
+}
+function newCalibJob() {
+  var s = settings(), L = computeLayout(s.ver), cap = C.byteCapacity(s.ver, s.ecl);
+  if (cap < C.CALIB_MIN) throw new Error('версия ' + s.ver + '-' + ECL[s.ecl] + ' слишком мала (нужно ≥ ' + C.CALIB_MIN + ' байт)');
+  if (!L.n) throw new Error('QR не помещается на экран: уменьшите «пикс. на модуль» или версию');
+  var rnd = crypto.getRandomValues(new Uint32Array(2));
+  // разгон — отдельная калибровочная серия со своим sid: приёмник начнёт считать заново, когда пойдёт основная
+  return { kind: 'calib', ver: s.ver, ecl: s.ecl, cap: cap, slots: L.n, frames: s.calFrames,
+    sid: rnd[0] >>> 0, warmSid: rnd[1] >>> 0, warm: warmFrames(s), warmNext: 0,
+    next: 0, queue: [], epoch: 0, shown: 0, building: false, exhausted: false };
+}
+function newDataJob(indices, title) {
+  var tr = st.transfer, L = computeLayout(tr.ver);
+  if (!L.n) throw new Error('QR не помещается на экран: уменьшите «пикс. на модуль»');
+  var every = Math.max(10 * L.n, 30), items = [-1, -1];   // -1 — кадр метаданных
+  for (var i = 0; i < indices.length; i++) { if (items.length % every === every - 1) items.push(-1); items.push(indices[i]); }
+  // разгон: первые кадры показываются дважды — пока видеокодек демонстрации набирает качество, и потом в общем проходе
+  var warm = warmFrames(settings()) * L.n, pre = [];
+  for (var w = 0; w < warm; w++) pre.push(items[w % items.length]);
+  return { kind: 'data', title: title, tr: tr, ver: tr.ver, ecl: tr.ecl, items: Int32Array.from(pre.concat(items)), parts: indices.length,
+    warmItems: pre.length, pos: 0, posShown: 0, curStart: 0, partsShown: 0, queue: [], epoch: 0, shown: 0, building: false, exhausted: false };
+}
+async function buildFrame(job) {
+  var s = settings();
+  if (job.kind === 'calib') {
+    if (job.warmNext < job.warm) {
+      var wf = job.warmNext++, wp = [];
+      for (var wk = 0; wk < job.slots; wk++) wp.push(C.buildCalib(job.warmSid, wf, job.warm, wk, job.slots, job.cap));
+      var we = encodeAll(wp, job.ver, job.ecl, s.mask);
+      return { codes: we.codes, size: we.size, parts: 0, label: 'разгон  кадр ' + (wf + 1) + '/' + job.warm + '  ×' + job.slots + '  v' + job.ver + '-' + ECL[job.ecl] };
+    }
+    if (job.next >= job.frames) return null;
+    var f = job.next++, pl = [];
+    for (var k = 0; k < job.slots; k++) pl.push(C.buildCalib(job.sid, f, job.frames, k, job.slots, job.cap));
+    var e = encodeAll(pl, job.ver, job.ecl, s.mask);
+    return { codes: e.codes, size: e.size, parts: 0, label: 'калибровка  кадр ' + (f + 1) + '/' + job.frames + '  ×' + job.slots + '  v' + job.ver + '-' + ECL[job.ecl] };
+  }
+  if (job.pos >= job.items.length) return null;
+  var tr = job.tr, L = computeLayout(tr.ver), epoch = job.epoch;
+  var start = job.pos, end = Math.min(job.items.length, start + Math.max(1, L.n)); job.pos = end;
+  // читаем нужные части; если они идут подряд — одним куском
+  var lo = Infinity, hi = -1, n = 0, i;
+  for (i = start; i < end; i++) if (job.items[i] >= 0) { n++; lo = Math.min(lo, job.items[i]); hi = Math.max(hi, job.items[i]); }
+  var span = null, spanOff = 0;
+  if (n && (hi - lo + 1) <= n * 4) {
+    spanOff = lo * tr.chunk;
+    span = new Uint8Array(await tr.file.blob.slice(spanOff, Math.min(tr.file.size, (hi + 1) * tr.chunk)).arrayBuffer());
+  }
+  var payloads = [], parts = 0, first = -1, last = -1;
+  for (i = start; i < end; i++) {
+    var it = job.items[i];
+    if (it < 0) { payloads.push(tr.meta); continue; }
+    var o = it * tr.chunk, len = Math.min(tr.chunk, tr.file.size - o), buf;
+    if (span) buf = span.subarray(o - spanOff, o - spanOff + len);
+    else buf = new Uint8Array(await tr.file.blob.slice(o, o + len).arrayBuffer());
+    payloads.push(tr.key ? C.buildEData(tr.key, it, tr.total, tr.chunk, buf) : C.buildData(tr.fid, it, tr.total, tr.chunk, buf)); parts++;
+    if (first < 0) first = it; last = it;
+  }
+  if (job.epoch !== epoch) return 'stale';
+  var en = encodeAll(payloads, tr.ver, tr.ecl, s.mask);
+  return { codes: en.codes, size: en.size, parts: parts, itemStart: start, itemEnd: end,
+    label: (start < job.warmItems ? 'разгон (' + job.title + ')' : job.title) + '  части ' + (first < 0 ? '—' : (first + 1) + '…' + (last + 1)) + ' из ' + tr.total + '  ×' + en.codes.length + '  v' + tr.ver + '-' + ECL[tr.ecl] };
+}
+async function pump(job) {
+  if (job.building) return;
+  job.building = true;
+  try {
+    while (st.job === job && job.queue.length < 3 && !job.exhausted) {
+      var fr = await buildFrame(job);
+      if (st.job !== job) return;
+      if (fr === 'stale') continue;
+      if (!fr) { job.exhausted = true; break; }
+      job.queue.push(fr);
+    }
+  } catch (e) { say('Ошибка: ' + e.message, 'err'); stopJob(); }
+  finally { job.building = false; }
+}
+function startJob(job) { st.job = job; st.paused = false; nextT = 0; st.stats = []; st.encMs = 0; st.encN = 0; pump(job); refresh(); }
+function stopJob() { st.job = null; st.paused = false; clearCanvas(''); refresh(); }
+function layoutChanged() {
+  var job = st.job;
+  if (job && job.kind === 'calib') {
+    var L = computeLayout(settings().ver), s = settings();
+    if (L.n !== job.slots || s.ver !== job.ver || s.ecl !== job.ecl) {
+      try { startJob(newCalibJob()); say('Раскладка изменилась — калибровка начата заново.'); } catch (e) { say(e.message, 'err'); stopJob(); }
+    }
+  } else if (job && job.kind === 'data') {
+    // текущий кадр мог пропасть с экрана при перерисовке — покажем его заново
+    job.epoch++; job.pos = job.curStart; job.queue = []; job.exhausted = false; nextT = 0; pump(job);
+  }
+  refresh();
+}
+['ver', 'ecl', 'px', 'maxCodes'].forEach(function (id) { $(id).addEventListener('change', layoutChanged); });
+['interval', 'mask', 'calFrames', 'warm'].forEach(function (id) { $(id).addEventListener('change', refresh); });
+
+// ---------------- цикл показа
+var nextT = 0;
+function tick(now) {
+  var job = st.job;
+  if (job && !st.paused && now >= nextT) {
+    if (job.queue.length) {
+      var fr = job.queue.shift(), s = settings();
+      drawFrame(fr, computeLayout(job.ver));
+      job.shown++;
+      if (job.kind === 'data') { if (fr.itemStart >= job.posShown && fr.itemStart >= job.warmItems) job.partsShown += fr.parts; job.curStart = fr.itemStart; job.posShown = Math.max(job.posShown, fr.itemEnd); }
+      st.stats.push({ t: now, codes: fr.codes.length, parts: fr.parts });
+      nextT = (nextT === 0 || now - nextT > s.interval) ? now + s.interval : nextT + s.interval;
+      pump(job);
+    } else if (job.exhausted && !job.building) {
+      finishJob(job);
+    }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+function finishJob(job) {
+  st.job = null;
+  leaveFullscreen();
+  if (job.kind === 'calib') {
+    clearCanvas('Калибровка завершена: ' + job.frames + ' кадров × ' + job.slots + ' кодов');
+    say('Калибровка завершена: ' + job.frames + ' кадров × ' + job.slots + ' = ' + job.frames * job.slots + ' кодов. Сверьте с приёмником. «Начать» — повторить, «Продолжить» — передавать файл.', 'ok');
+  } else {
+    clearCanvas('Показ завершён: ' + job.parts + ' частей');
+    say('Показ завершён (' + job.parts + ' частей). Посмотрите в приёмник: если он пишет «Не хватает…», вставьте номера в поле «Пропуски» ниже.', 'ok');
+    $('gaps').value = ''; checkGaps();
+    $('retryBox').classList.add('attn');
+    $('gaps').focus();
+  }
+  refresh();
+}
+
+// ---------------- кнопки
+// Полный экран включается прямо в обработчике нажатия (иначе браузер не разрешит),
+// а задание создаётся после того, как холст получил новый размер: раскладка и версия «авто» считаются уже для него.
+function withFullscreen(fn0) {
+  var fn = function () { resize(); fn0(); };   // раскладка — по фактическому размеру холста на этот момент
+  if (!$('fsAuto').checked || document.fullscreenElement || !stage.requestFullscreen) { fn(); return; }
+  stage.requestFullscreen().then(function () {
+    st.fsByUs = true;
+    return new Promise(function (ok) {
+      var done = false, t = setTimeout(go, 500);
+      function go() { if (done) return; done = true; clearTimeout(t); resize(); ok(); }
+      requestAnimationFrame(function () { requestAnimationFrame(go); });
+    });
+  }, function (e) { say('Полный экран недоступен: ' + e.message + '. Показываю в окне.', 'warn'); }).then(fn);
+}
+function leaveFullscreen() {
+  if (st.fsByUs && document.fullscreenElement) document.exitFullscreen().catch(function () {});
+  st.fsByUs = false;
+}
+document.addEventListener('fullscreenchange', function () { if (!document.fullscreenElement) st.fsByUs = false; });
+
+$('btnStart').onclick = function () {
+  withFullscreen(function () {
+    try { startJob(newCalibJob()); say('Идёт калибровка. Смотрите счётчики на приёмнике.'); } catch (e) { say(e.message, 'err'); }
+  });
+};
+$('btnContinue').onclick = function () {
+  if (!st.file) { say('Сначала выберите файл.', 'err'); return; }
+  if (st.hash && st.hash.error) { say('Не удалось прочитать файл: ' + st.hash.error, 'err'); return; }
+  if ($('encOn').checked && !$('pw').value) { say('Введите пароль или снимите галочку «Шифровать».', 'err'); $('pw').focus(); return; }
+  withFullscreen(function () {
+    if (!st.hash.done) { st.pendingContinue = true; say('Считаю SHA-256, передача начнётся сама…'); return; }
+    doContinue();
+  });
+};
+function doContinue() {
+  try {
+    var s = settings(), f = st.file, enc = $('encOn').checked, pw = enc ? $('pw').value : null, tr0 = st.transfer;
+    if (enc && !pw) { say('Введите пароль или снимите галочку «Шифровать».', 'err'); $('pw').focus(); return; }
+    // при версии «авто» передача продолжается в той версии, что была выбрана при первом «Продолжить»
+    if (!(tr0 && tr0.file === f && (tr0.ver === s.ver || s.auto) && tr0.ecl === s.ecl && tr0.pw === pw)) {
+      var cap = C.byteCapacity(s.ver, s.ecl), chunk = cap - C.DATA_HDR - (enc ? C.TAG : 0);
+      if (cap < (enc ? C.EMETA_MIN : C.META_MIN) + 8 || chunk < 16) throw new Error('версия ' + s.ver + '-' + ECL[s.ecl] + ' слишком мала для передачи файла');
+      var total = Math.max(1, Math.ceil(f.size / chunk)), sha = st.hash.sha, fid, meta, key = null;
+      if (enc) {
+        var kc = st.keyCache;
+        if (!kc || kc.pw !== pw || kc.sha !== sha) {   // ключ считается ~0,5 с — сначала покажем сообщение
+          say('Готовлю ключ шифрования…');
+          setTimeout(function () {
+            try { st.keyCache = { pw: pw, sha: sha, k: C.makeKey(pw, sha, C.KDF_ITER) }; doContinue(); }
+            catch (e) { say(e.message, 'err'); }
+          }, 30);
+          return;
+        }
+        key = kc.k; fid = key.fid;
+        meta = C.buildEMeta(key, total, chunk, f.size, sha, f.name, cap);
+      } else {
+        fid = ((sha[0] << 24) | (sha[1] << 16) | (sha[2] << 8) | sha[3]) >>> 0;
+        meta = C.buildMeta(fid, total, chunk, f.size, sha, f.name, cap);
+      }
+      st.transfer = { file: f, ver: s.ver, ecl: s.ecl, chunk: chunk, total: total, fid: fid, meta: meta, key: key, pw: pw };
+    }
+    var all = new Int32Array(st.transfer.total); for (var i = 0; i < all.length; i++) all[i] = i;
+    startJob(newDataJob(all, 'передача'));
+    $('retryBox').classList.remove('attn'); checkGaps();
+    say(st.transfer.key ? 'Идёт передача файла, зашифрованного паролем.' : 'Идёт передача файла (без шифрования).');
+  } catch (e) { say(e.message, 'err'); }
+}
+$('btnRetry').onclick = function () {
+  var tr = st.transfer;
+  if (!tr) { say('Нет активной передачи: выберите тот же файл и нажмите «Продолжить» с теми же версией и коррекцией.', 'err'); return; }
+  var idx;
+  try { idx = C.parseRanges($('gaps').value, tr.total); }
+  catch (e) { say('Строка пропусков: ' + e.message, 'err'); $('gaps').focus(); return; }
+  withFullscreen(function () {
+    try {
+      var s0 = settings(), note = ((!s0.auto && s0.ver !== tr.ver) || s0.ecl !== tr.ecl) ? ' (версия и коррекция взяты из передачи: v' + tr.ver + '-' + ECL[tr.ecl] + ')' : '';
+      startJob(newDataJob(idx, 'повтор'));
+      $('retryBox').classList.remove('attn');
+      say('Повтор ' + idx.length + ' частей' + note + '.');
+    } catch (e) { say(e.message, 'err'); }
+  });
+};
+function checkGaps() {
+  var info = $('gapsInfo'), v = $('gaps').value.trim(), tr = st.transfer;
+  if (!v) { info.textContent = tr ? '' : 'сначала нужна передача файла («Продолжить»)'; info.className = 'hint'; return; }
+  if (!tr) { info.textContent = 'нет передачи: выберите тот же файл и нажмите «Продолжить»'; info.className = 'err'; return; }
+  try { var n = C.parseRanges(v, tr.total).length; info.textContent = 'будет показано частей: ' + n + ' из ' + tr.total; info.className = 'ok'; }
+  catch (e) { info.textContent = e.message; info.className = 'err'; }
+}
+$('gaps').addEventListener('input', checkGaps);
+
+// ---------------- шифрование
+function updateEnc() {
+  var on = $('encOn').checked, pw = $('pw').value, info = $('encInfo');
+  $('pw').disabled = $('pwShow').disabled = !on;
+  if (!on) { info.textContent = 'Без шифрования файл может прочитать любой, кто видит экран.'; info.className = 'hint'; }
+  else if (!pw) { info.textContent = 'Введите пароль. Получателю его нужно сообщить отдельно: голосом или другим каналом, не через демонстрацию экрана.'; info.className = 'warn'; }
+  else if (pw.length < 8) { info.textContent = 'Короткий пароль легко подобрать. Лучше 12 символов и больше.'; info.className = 'warn'; }
+  else { info.textContent = 'Пароль сообщите получателю отдельно, не через демонстрацию экрана. Имя файла тоже будет скрыто.'; info.className = 'ok'; }
+  var tr = st.transfer;
+  if (tr && !st.job && (tr.pw !== (on ? pw : null))) info.textContent += '  Новый пароль начнёт новую передачу — нажмите «Продолжить».';
+  refresh();
+}
+$('encOn').addEventListener('change', function () { updateEnc(); if ($('encOn').checked) $('pw').focus(); });
+$('pw').addEventListener('input', updateEnc);
+$('pwShow').addEventListener('change', function () { $('pw').type = $('pwShow').checked ? 'text' : 'password'; });
+$('gaps').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); if (!$('btnRetry').disabled) $('btnRetry').click(); } });
+$('btnPause').onclick = togglePause;
+function togglePause() { if (!st.job) return; st.paused = !st.paused; if (!st.paused) nextT = 0; refresh(); }
+$('btnStop').onclick = function () { stopJob(); leaveFullscreen(); say('Остановлено.'); };
+$('btnFull').onclick = function () { if (document.fullscreenElement) document.exitFullscreen(); else stage.requestFullscreen().catch(function (e) { say('Полный экран недоступен: ' + e.message, 'err'); }); };
+document.addEventListener('keydown', function (e) {
+  var tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  else if (e.code === 'KeyF') $('btnFull').click();
+});
+
+// ---------------- статус
+function refresh() {
+  var s = settings(), f = st.file, h = st.hash, tr = st.transfer;
+  var cap = C.byteCapacity(s.ver, s.ecl), chunk = cap - C.DATA_HDR - ($('encOn').checked ? C.TAG : 0);
+  // файл
+  if (!f) $('fileInfo').textContent = 'файл не выбран';
+  else {
+    var hs = !h ? '' : h.error ? 'ошибка чтения' : h.done ? C.hex(h.sha).slice(0, 16) + '…' : Math.floor(h.progress * 100) + '%';
+    $('fileInfo').textContent = f.name + ' — ' + fmtBytes(f.size) + ';  SHA-256: ' + hs + (tr ? ';  передача: ' + tr.total + ' частей по ' + tr.chunk + ' Б, ключ ' + ('00000000' + tr.fid.toString(16)).slice(-8) + '_' + tr.chunk + (tr.key ? 'e;  зашифровано' : ';  без шифрования') : '');
+  }
+  // раскладка: до начала показа с галочкой «на весь экран» считаем для полного экрана
+  var preview = !st.job && $('fsAuto').checked && !document.fullscreenElement, sw = preview ? screenPx() : [0, 0];
+  var ver = st.job ? st.job.ver : preview && s.auto ? autoVersion(s.px, s.maxCodes, s.ecl, $('encOn').checked, sw[0], sw[1]) : s.ver;
+  var L = layoutFor(ver, s.px, s.maxCodes, sw[0], sw[1]);
+  if (!st.job) { cap = C.byteCapacity(ver, s.ecl); chunk = cap - C.DATA_HDR - ($('encOn').checked ? C.TAG : 0); }
+  var useChunk = (st.job && st.job.kind === 'data') ? st.job.tr.chunk : chunk;
+  var theor = L.n * useChunk / s.interval * 1000;
+  var li = (preview ? 'На весь экран ' + sw[0] + '×' + sw[1] + ': ' : '') +
+    'v' + ver + (s.auto && !st.job ? ' (авто)' : '') + ', ' + L.size + ' мод. = ' + L.size * s.px + ' пикс.;  в кадре ' + L.cols + '×' + L.rows + ' = ' + L.n + ' кодов, занято ' + Math.round(L.fill * 100) + '% экрана;  ' +
+    useChunk + ' Б данных в коде;  теоретически ' + (theor / 1024).toFixed(1) + ' КБ/с';
+  if (f && L.n) { var parts = Math.max(1, Math.ceil(f.size / useChunk)); li += ';  проход по файлу ≈ ' + fmtDur(Math.ceil(parts * 1.02 / L.n) * s.interval / 1000) + (s.warm > 0 ? ' + разгон ' + fmtDur(warmFrames(s) * s.interval / 1000) : ''); }
+  if (dpr !== 1) li += ';  масштаб экрана ' + Math.round(dpr * 100) + '% (пиксели — физические)';
+  if (!L.n) li = 'QR v' + ver + ' при ' + s.px + ' пикс./модуль не помещается: нужно ' + L.side + ' пикс.' + (s.auto ? ' Уменьшите «пикс. на модуль».' : '');
+  $('layoutInfo').textContent = li;
+  // ход показа
+  var job = st.job, lines = [];
+  var now = performance.now(); st.stats = st.stats.filter(function (x) { return now - x.t < 3000; });
+  var w = st.stats, dt = w.length > 1 ? (w[w.length - 1].t - w[0].t) / 1000 : 0;
+  var fps = dt ? (w.length - 1) / dt : 0, cps = 0, pps = 0;
+  if (dt) { for (var i = 1; i < w.length; i++) { cps += w[i].codes; pps += w[i].parts; } cps /= dt; pps /= dt; }
+  if (!job) lines.push('Ожидание.');
+  else {
+    var head = job.kind === 'calib'
+      ? (job.shown <= job.warm && job.warm
+          ? 'Калибровка: разгон, кадр ' + job.shown + ' из ' + job.warm
+          : 'Калибровка: кадр ' + (job.shown - job.warm) + ' из ' + job.frames) + ', кодов в кадре ' + job.slots
+      : (job.title === 'повтор' ? 'Повтор' : 'Передача') + (job.curStart < job.warmItems && job.shown
+          ? ': разгон — первые кадры показываются заранее, потом пойдёт весь проход'
+          : ': показано частей ' + job.partsShown + ' из ' + job.parts);
+    lines.push(head + (st.paused ? '   [ПАУЗА — пробел]' : ''));
+    lines.push('кадров/с ' + fps.toFixed(1) + ' (цель ' + (1000 / s.interval).toFixed(1) + '),  кодов/с ' + cps.toFixed(1) +
+      (job.kind === 'data' ? ',  данные ' + (pps * job.tr.chunk / 1024).toFixed(1) + ' КБ/с' : '') +
+      ',  кодирование ' + (st.encN ? (st.encMs / st.encN).toFixed(1) : '—') + ' мс/код');
+  }
+  $('status').textContent = lines.join('\n');
+  $('btnContinue').disabled = !f;
+  $('btnPause').disabled = !job; $('btnPause').textContent = st.paused ? 'Дальше' : 'Пауза';
+  $('btnStop').disabled = !job;
+  $('btnRetry').disabled = !tr;
+}
+setInterval(refresh, 300);
+
+// ---------------- самопроверка SHA-256
+(function selfTest() {
+  var abc = C.hex(new C.Sha256().update(new TextEncoder().encode('abc')).digest());
+  if (abc !== 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') say('Самопроверка SHA-256 не прошла!', 'err');
+  var te = new TextEncoder();
+  var pb = C.hex(C.pbkdf2Sha256(te.encode('password'), te.encode('salt'), 2));
+  var gcm = C.hex(new C.AesGcm(new Uint8Array(32)).encrypt(new Uint8Array(12), new Uint8Array(0), new Uint8Array(16)));
+  if (pb !== 'ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43' ||
+      gcm !== 'cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919') {
+    say('Самопроверка шифрования не прошла — шифровать нельзя!', 'err'); $('encOn').disabled = true;
+  }
+})();
+resize(); clearCanvas('Выберите файл и нажмите «Начать»'); refresh();
+})();
+</script>
+</body>
+</html>

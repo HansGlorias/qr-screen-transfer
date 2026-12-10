@@ -1,0 +1,15 @@
+# портативный Python — только в релизном архиве
+python/
+# данные и настройки приёмника
+received/
+receiver.json
+*.part
+*.state.json
+*.dec
+# внутренние заметки
+HANDOFF.md
+# сборка релиза
+dist/
+__pycache__/
+*.pyc
+*.zip

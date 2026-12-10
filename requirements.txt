@@ -1,0 +1,4 @@
+mss>=10.0
+zxing-cpp>=2.2
+numpy>=1.24
+cryptography>=41
